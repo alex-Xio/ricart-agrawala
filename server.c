@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <sys/wait.h>
 #include <signal.h>
+#include "msg.h"
 
 #define PORT "5001"
 
@@ -94,8 +95,12 @@ int main(void) {
         char buf[256];
         ssize_t n;
 
+        // TEST message recv
+        struct msg got_msg;
+
         while (1) {
-            n = recv(new_fd, buf, sizeof buf - 1, 0);
+            // n = recv(new_fd, buf, sizeof buf - 1, 0);
+            recv_msg(new_fd, &got_msg);
             if (n == -1) {
                 perror("recv");
                 break;
@@ -104,30 +109,16 @@ int main(void) {
                 printf("server: client disconnected\n");
                 break;
             }
-            buf[n] = '\0';
-            printf("received: %s", buf);
+            // buf[n] = '\0';
+            // printf("received: %s", buf);
+            printf("received message: %d, %d, %d, %d\n", got_msg.type, got_msg.id, got_msg.clk,
+                   got_msg.var);
             fflush(stdout);
+            break;
         }
 
         close(new_fd);
     }
 
     return 0;
-}
-int recv_all(int fd, void *buf, size_t len) {
-    char *p = buf;
-    size_t count = 0;
-
-    while (count < len) {
-        ssize_t n = recv(fd, p + count, len - count, 0);
-        if (n == 0)
-            return 0;
-        if (n == -1) {
-            if (errno == EINTR) // signal
-                continue;
-            return -1;
-        }
-        count += n;
-    }
-    return 1;
 }

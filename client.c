@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <sys/wait.h>
 #include <signal.h>
+#include "msg.h"
 
 #define PORT "5001"
 
@@ -65,31 +66,18 @@ int main(int argc, char *argv[]) {
 
     freeaddrinfo(servinfo);
 
-    const char *msg = "ping\n";
-    ssize_t sent = send(sockfd, msg, strlen(msg), 0);
+    // const char *msg = "ping\n";
+    // ssize_t sent = send(sockfd, msg, strlen(msg), 0);
+
+    const struct msg msg_to_send = {REQUEST, 1, 1, 26};
+    ssize_t sent = send_msg(sockfd, msg_to_send);
     if (sent == -1) {
         perror("send");
         exit(1);
     }
-    printf("client: sent %zd bytes\n", sent);
+    printf("client: sent %zd bytes\n", sizeof(struct wire_msg));
 
     close(sockfd);
 
     return 0;
-}
-
-int send_all(int fd, void *buf, size_t len) {
-    char *p = buf;
-    size_t count = 0;
-
-    while (count < len) {
-        ssize_t n = send(fd, p + count, len - count, 0);
-        if (n == -1) {
-            if (errno == EINTR) // signal
-                continue;
-            return -1;
-        }
-        count += n;
-    }
-    return 1;
 }

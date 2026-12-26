@@ -1,0 +1,27 @@
+#ifndef MSG_H
+#define MSG_H
+
+#include <stdint.h>
+#include <stdlib.h>
+
+enum msg_type { REQUEST, REPLY };
+
+struct msg {
+    enum msg_type type;
+    int id;
+    int clk;
+    int var;
+};
+struct wire_msg {
+    uint32_t type;
+    uint32_t id;
+    uint32_t clk;
+    uint32_t var;
+};
+
+int send_all(int fd, void *buf, size_t len);
+int send_msg(int fd, struct msg message);
+int recv_all(int fd, void *buf, size_t len);
+int recv_msg(int fd, struct msg *msg_out);
+
+#endif /* ifndef MSG_H */
