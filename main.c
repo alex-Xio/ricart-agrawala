@@ -114,3 +114,20 @@ int main(void) {
 
     return 0;
 }
+int recv_all(int fd, void *buf, size_t len) {
+    char *p = buf;
+    size_t count = 0;
+
+    while (count < len) {
+        ssize_t n = recv(fd, p + count, len - count, 0);
+        if (n == 0)
+            return 0;
+        if (n == -1) {
+            if (errno == EINTR) // signal
+                continue;
+            return -1;
+        }
+        count += n;
+    }
+    return 1;
+}
