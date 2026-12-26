@@ -63,7 +63,7 @@ int main(int argc, char *argv[]) {
     inet_ntop(p->ai_family, get_in_addr((struct sockaddr *)p->ai_addr), s, sizeof s);
     printf("client: connected to %s\n", s);
 
-    freeaddrinfo(servinfo); // all done with this structure
+    freeaddrinfo(servinfo);
 
     const char *msg = "ping\n";
     ssize_t sent = send(sockfd, msg, strlen(msg), 0);
@@ -76,4 +76,20 @@ int main(int argc, char *argv[]) {
     close(sockfd);
 
     return 0;
+}
+
+int send_all(int fd, void *buf, size_t len) {
+    char *p = buf;
+    size_t count = 0;
+
+    while (count < len) {
+        ssize_t n = send(fd, p + count, len - count, 0);
+        if (n == -1) {
+            if (errno == EINTR) // signal
+                continue;
+            return -1;
+        }
+        count += n;
+    }
+    return 1;
 }
