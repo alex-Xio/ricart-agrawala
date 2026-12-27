@@ -199,108 +199,126 @@ void on_request(struct node *n, int from, int ts) {
     }
 }
 
-int main(int argc, char *argv[]) {
-    if (argc < 2) {
-        perror("no node id");
-        exit(1);
-    }
-    uint16_t my_id = atoi(argv[1]);
-    char my_ip[INET_ADDRSTRLEN];
-    char my_port[6];
-    int listen_sock;
-    int con_sock[MAX_ID];
-    memset(con_sock, -1, sizeof con_sock);
-    struct node_info to_connect[MAX_ID];
-    struct node_info *p = to_connect;
-    for (size_t i = 0; i < NELEMS(test_array); i++) {
-        if (test_array[i].id == my_id) {
-            strcpy(my_port, test_array[i].port);
-            strcpy(my_ip, test_array[i].ip);
-            break;
-        } else if (test_array[i].id < my_id) {
-            *(p++) = test_array[i];
-        }
-    }
-    listen_sock = listen_on(my_port);
-    struct msg test_msg = {HELLO, my_id, 0, 0};
-    for (struct node_info *pi = to_connect; pi < p; pi++) {
-        con_sock[pi->id] = connect_to(pi->ip, pi->port);
-        if (con_sock[pi->id] != -1) {
-            send_msg(con_sock[pi->id], test_msg);
-        }
-    }
-    for (size_t i = 0; i < NELEMS(test_array); i++) {
-        if (test_array[i].id > my_id) {
-            int fd = accept(listen_sock, NULL, NULL);
-            if (fd == -1) {
-                fprintf(stderr, "could not accept %d\n", test_array[i].id);
-                break;
-            }
-            struct msg recieved;
-            if (recv_msg(fd, &recieved) == 1) {
-                if (recieved.type == HELLO) {
-                    if (recieved.id < MAX_ID && recieved.id >= 0) {
-                        con_sock[recieved.id] = fd;
-                        continue;
-                    }
-                }
-            }
-            fprintf(stderr, "could not get hello from %d\n", test_array[i].id);
-            break;
-        }
-    }
-    printf("connected to ids: ");
-    for (int i = 1; i < MAX_ID; i++) {
-        if (con_sock[i] != -1) {
-            printf("%d ", i);
-        }
-    }
-    printf("\n");
+void on_reply(struct node *n, int from, int ts) {
+    n->clk = (n->clk > ts ? n->clk : ts) + 1;
+    n->waiting_for[from] = false;
+    printf("[clk %d] got REPLY from %d\n", n->clk, from);
+    check_enter(n);
+}
 
-    struct pollfd fds[MAX_ID + 1] = {
-        {.fd = STDIN_FILENO, .events = POLLIN},
-    };
+void disconnect_peer(struct node *n, struct pollfd *pfd, int from) {
+    printf("[clk %d] peer %d disconnected\n", n->clk, from);
+    close(pfd->fd);
+    pfd->fd = -1;
+    n->con_sock[from] = -1;
+    n->waiting_for[from] = false;
+    n->deferred[from] = false;
+    check_enter(n);
+}
+
+void handle_peer(struct node *n, struct pollfd *pfd, int from) {
+    struct msg m;
+    if (recv_msg(pfd->fd, &m) != 1) {
+        disconnect_peer(n, pfd, from);
+        return;
+    }
+    switch (m.type) {
+    case REQUEST:
+        on_request(n, from, m.clk);
+        break;
+    case REPLY:
+        on_reply(n, from, m.clk);
+        break;
+    default:
+        printf("[clk %d] unexpected message from %d\n", n->clk, from);
+    }
+}
+
+bool handle_stdin(struct node *n) {
+    char line[64];
+    if (fgets(line, sizeof line, stdin) == NULL)
+        return false;
+    if (strcmp(line, "enter\n") == 0)
+        on_enter(n);
+    return true;
+}
+
+struct node_info *find_config(int id) {
+    for (size_t i = 0; i < NELEMS(test_array); i++) {
+        if (test_array[i].id == id)
+            return &test_array[i];
+    }
+    return NULL;
+}
+
+int setup_mesh(struct node_info *me, int *con_sock) {
+    int listen_sock = listen_on(me->port);
+    if (listen_sock == -1)
+        return -1;
+
+    struct msg hello = {HELLO, me->id, 0, 0};
+    for (size_t i = 0; i < NELEMS(test_array); i++) {
+        struct node_info *peer = &test_array[i];
+        if (peer->id >= me->id)
+            continue;
+        int fd = connect_to(peer->ip, peer->port);
+        if (fd == -1 || send_msg(fd, hello) != 1)
+            return -1;
+        con_sock[peer->id] = fd;
+    }
+
+    for (size_t i = 0; i < NELEMS(test_array); i++) {
+        if (test_array[i].id <= me->id)
+            continue;
+        int fd = accept(listen_sock, NULL, NULL);
+        struct msg m;
+        if (fd == -1 || recv_msg(fd, &m) != 1 || m.type != HELLO || m.id <= me->id ||
+            m.id >= MAX_ID)
+            return -1;
+        con_sock[m.id] = fd;
+    }
+    return 0;
+}
+
+void run_loop(struct node *n) {
+    struct pollfd fds[MAX_ID + 1] = {{.fd = STDIN_FILENO, .events = POLLIN}};
     int peer_id[MAX_ID + 1];
     int cnt = 1;
     for (int i = 1; i < MAX_ID; i++) {
-        if (con_sock[i] != -1) {
-            struct pollfd fd = {con_sock[i], POLLIN, 0};
-            peer_id[cnt] = i;
-            fds[cnt++] = fd;
-        }
-    }
-    struct node node = {.my_id = my_id, .con_sock = con_sock};
-    while (1) {
-        if (poll(fds, cnt, -1) == -1) {
-            break;
-        }
-        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-            char line[64];
-            if (fgets(line, sizeof line, stdin) == NULL) {
-                break;
-            }
-            if (strcmp(line, "enter\n") == 0) {
-                on_enter(&node);
-            }
-        }
-        for (int i = 1; i < cnt; i++) {
-            if (fds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
-                struct msg new_msg;
-                if (recv_msg(fds[i].fd, &new_msg) == 1) {
-                    printf("got msg %d, %d, %d, %d\n", new_msg.type, new_msg.id, new_msg.clk,
-                           new_msg.var);
-                } else {
-                    printf("peer %d disconnected\n", peer_id[i]);
-                    close(fds[i].fd);
-                    con_sock[peer_id[i]] = -1;
-                    fds[i].fd = -1;
-                    node.waiting_for[peer_id[i]] = false;
-                    check_enter(&node);
-                    node.deferred[peer_id[i]] = false;
-                }
-            }
+        if (n->con_sock[i] != -1) {
+            fds[cnt] = (struct pollfd){.fd = n->con_sock[i], .events = POLLIN};
+            peer_id[cnt++] = i;
+            printf("connected to %d\n", i);
         }
     }
 
+    while (poll(fds, cnt, -1) != -1) {
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+            if (!handle_stdin(n))
+                break;
+        }
+        for (int i = 1; i < cnt; i++) {
+            if (fds[i].revents & (POLLIN | POLLHUP | POLLERR))
+                handle_peer(n, &fds[i], peer_id[i]);
+        }
+    }
+}
+
+int main(int argc, char *argv[]) {
+    struct node_info *me = argc == 2 ? find_config(atoi(argv[1])) : NULL;
+    if (me == NULL) {
+        fprintf(stderr, "usage: node <id from config>\n");
+        return 1;
+    }
+
+    int con_sock[MAX_ID];
+    memset(con_sock, -1, sizeof con_sock);
+    if (setup_mesh(me, con_sock) == -1) {
+        fprintf(stderr, "mesh setup failed\n");
+        return 1;
+    }
+
+    struct node node = {.my_id = me->id, .con_sock = con_sock};
+    run_loop(&node);
     return 0;
 }
