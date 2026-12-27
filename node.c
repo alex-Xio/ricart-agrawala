@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <poll.h>
 #include "msg.h"
+#include <stdbool.h>
 
 #define BACKLOG 10
 #define MAX_ID 4
@@ -22,6 +23,18 @@ struct node_info {
     char ip[INET_ADDRSTRLEN];
     uint16_t id;
     char port[6];
+};
+
+enum state { RELEASED, WANTED, HELD };
+
+struct node {
+    int my_id;
+    int *con_sock;
+    enum state state;
+    int clk;
+    int req_clk;
+    bool waiting_for[MAX_ID];
+    bool deferred[MAX_ID];
 };
 
 struct node_info test_array[] = {
@@ -129,6 +142,40 @@ int connect_to(char *host, char *port) {
     return sockfd;
 }
 
+void check_enter(struct node *n) {
+    if (n->state != WANTED) {
+        return;
+    }
+    for (int i = 1; i < MAX_ID; i++) {
+        if (n->waiting_for[i]) {
+            return;
+        }
+    }
+    n->state = HELD;
+    printf("[clk %d] node %d: enter critical section\n", n->clk, n->my_id);
+}
+
+void on_enter(struct node *n) {
+    if (n->state != RELEASED) {
+        printf("[clk %d] already waiting or inside\n", n->clk);
+        return;
+    }
+    n->state = WANTED;
+    n->req_clk = ++n->clk;
+
+    struct msg req = {REQUEST, n->my_id, n->req_clk, 0};
+    for (int i = 1; i < MAX_ID; i++) {
+        n->waiting_for[i] = (n->con_sock[i] != -1);
+        if (n->waiting_for[i]) {
+            printf("[clk %d] send REQUEST to %d\n", n->clk, i);
+            if (send_msg(n->con_sock[i], req) != 1) {
+                perror("send REQUEST");
+            }
+        }
+    }
+    check_enter(n);
+}
+
 int main(int argc, char *argv[]) {
     if (argc < 2) {
         perror("no node id");
@@ -199,6 +246,7 @@ int main(int argc, char *argv[]) {
             fds[cnt++] = fd;
         }
     }
+    struct node node = {.my_id = my_id, .con_sock = con_sock};
     while (1) {
         if (poll(fds, cnt, -1) == -1) {
             break;
@@ -208,13 +256,8 @@ int main(int argc, char *argv[]) {
             if (fgets(line, sizeof line, stdin) == NULL) {
                 break;
             }
-            struct msg test_msg = {REQUEST, my_id, 1, 0};
-            for (int i = 0; i < MAX_ID; i++) {
-                if (con_sock[i] != -1) {
-                    if (send_msg(con_sock[i], test_msg) == -1) {
-                        perror("could not send message");
-                    }
-                }
+            if (strcmp(line, "enter\n") == 0) {
+                on_enter(&node);
             }
         }
         for (int i = 1; i < cnt; i++) {
@@ -228,6 +271,9 @@ int main(int argc, char *argv[]) {
                     close(fds[i].fd);
                     con_sock[peer_id[i]] = -1;
                     fds[i].fd = -1;
+                    node.waiting_for[peer_id[i]] = false;
+                    check_enter(&node);
+                    node.deferred[peer_id[i]] = false;
                 }
             }
         }
