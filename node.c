@@ -176,6 +176,29 @@ void on_enter(struct node *n) {
     check_enter(n);
 }
 
+void on_request(struct node *n, int from, int ts) {
+    if (n->clk > ts) {
+        n->clk += 1;
+    } else {
+        n->clk = ts + 1;
+    }
+    bool inside = n->state == HELD;
+    bool my_request_wins = n->req_clk < ts || (n->req_clk == ts && n->my_id < from);
+    bool defer = inside || (n->state == WANTED && my_request_wins);
+
+    if (defer) {
+        n->deferred[from] = true;
+        printf("[clk %d] defer REQUEST from %d\n", n->clk, from);
+    } else {
+        ++n->clk;
+        struct msg resp = {REPLY, n->my_id, n->clk, 0};
+        printf("[clk %d] send RESPONSE to %d\n", n->clk, from);
+        if (send_msg(n->con_sock[from], resp) != 1) {
+            perror("send RESPONSE");
+        }
+    }
+}
+
 int main(int argc, char *argv[]) {
     if (argc < 2) {
         perror("no node id");
