@@ -1,7 +1,7 @@
 CC = clang
 CFLAGS = -Wall -Wextra
 
-all: server client
+all: server client node
 
 server: server.c msg.c msg.h
 	$(CC) $(CFLAGS) server.c msg.c -o server
@@ -9,5 +9,8 @@ server: server.c msg.c msg.h
 client: client.c msg.c msg.h
 	$(CC) $(CFLAGS) client.c msg.c -o client
 
+node: node.c msg.c msg.h
+	$(CC) $(CFLAGS) node.c msg.c -o node
+
 clean:
-	rm -f server client
+	rm -f server client node
