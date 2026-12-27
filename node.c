@@ -191,9 +191,9 @@ void on_request(struct node *n, int from, int ts) {
         printf("[clk %d] defer REQUEST from %d\n", n->clk, from);
     } else {
         ++n->clk;
-        struct msg resp = {REPLY, n->my_id, n->clk, 0};
+        struct msg rep = {REPLY, n->my_id, n->clk, 0};
         printf("[clk %d] send RESPONSE to %d\n", n->clk, from);
-        if (send_msg(n->con_sock[from], resp) != 1) {
+        if (send_msg(n->con_sock[from], rep) != 1) {
             perror("send RESPONSE");
         }
     }
@@ -204,6 +204,25 @@ void on_reply(struct node *n, int from, int ts) {
     n->waiting_for[from] = false;
     printf("[clk %d] got REPLY from %d\n", n->clk, from);
     check_enter(n);
+}
+
+void on_leave(struct node *n) {
+    if (n->state != HELD) {
+        printf("[clk %d] not inside yet\n", n->clk);
+        return;
+    }
+    n->state = RELEASED;
+    for (int i = 1; i < MAX_ID; i++) {
+        if (n->deferred[i]) {
+            n->deferred[i] = false;
+            ++n->clk;
+            printf("[clk %d] send REPLY to %d\n", n->clk, i);
+            struct msg rep = {REPLY, n->my_id, n->clk, 0};
+            if (send_msg(n->con_sock[i], rep) != 1) {
+                perror("send REPLY");
+            }
+        }
+    }
 }
 
 void disconnect_peer(struct node *n, struct pollfd *pfd, int from) {
@@ -240,6 +259,8 @@ bool handle_stdin(struct node *n) {
         return false;
     if (strcmp(line, "enter\n") == 0)
         on_enter(n);
+    if (strcmp(line, "leave\n") == 0)
+        on_leave(n);
     return true;
 }
 
