@@ -142,7 +142,7 @@ int main(int argc, char *argv[]) {
     memset(con_sock, -1, sizeof con_sock);
     struct node_info to_connect[MAX_ID];
     struct node_info *p = to_connect;
-    for (int i = 0; i < NELEMS(test_array); i++) {
+    for (size_t i = 0; i < NELEMS(test_array); i++) {
         if (test_array[i].id == my_id) {
             strcpy(my_port, test_array[i].port);
             strcpy(my_ip, test_array[i].ip);
@@ -159,7 +159,7 @@ int main(int argc, char *argv[]) {
             send_msg(con_sock[pi->id], test_msg);
         }
     }
-    for (int i = 0; i < NELEMS(test_array); i++) {
+    for (size_t i = 0; i < NELEMS(test_array); i++) {
         if (test_array[i].id > my_id) {
             int fd = accept(listen_sock, NULL, NULL);
             if (fd == -1) {
@@ -194,7 +194,7 @@ int main(int argc, char *argv[]) {
     int cnt = 1;
     for (int i = 1; i < MAX_ID; i++) {
         if (con_sock[i] != -1) {
-            struct pollfd fd = {con_sock[i], POLLIN};
+            struct pollfd fd = {con_sock[i], POLLIN, 0};
             peer_id[cnt] = i;
             fds[cnt++] = fd;
         }
