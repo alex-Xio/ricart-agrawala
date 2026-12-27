@@ -11,10 +11,12 @@
 #include <arpa/inet.h>
 #include <sys/wait.h>
 #include <signal.h>
+#include <poll.h>
 #include "msg.h"
 
 #define BACKLOG 10
 #define MAX_ID 4
+#define NELEMS(x) (sizeof(x) / sizeof((x)[0]))
 
 struct node_info {
     char ip[INET_ADDRSTRLEN];
@@ -42,7 +44,7 @@ int listen_on(char *my_port) {
 
     if ((rv = getaddrinfo(NULL, my_port, &hints, &servinfo)) != 0) {
         fprintf(stderr, "getaddrinfo: %s\n", gai_strerror(rv));
-        return 1;
+        return -1;
     }
 
     for (p = servinfo; p != NULL; p = p->ai_next) {
@@ -140,7 +142,7 @@ int main(int argc, char *argv[]) {
     memset(con_sock, -1, sizeof con_sock);
     struct node_info to_connect[MAX_ID];
     struct node_info *p = to_connect;
-    for (int i = 0; i < MAX_ID; i++) {
+    for (int i = 0; i < NELEMS(test_array); i++) {
         if (test_array[i].id == my_id) {
             strcpy(my_port, test_array[i].port);
             strcpy(my_ip, test_array[i].ip);
@@ -157,7 +159,7 @@ int main(int argc, char *argv[]) {
             send_msg(con_sock[pi->id], test_msg);
         }
     }
-    for (int i = 0; i < MAX_ID; i++) {
+    for (int i = 0; i < NELEMS(test_array); i++) {
         if (test_array[i].id > my_id) {
             int fd = accept(listen_sock, NULL, NULL);
             if (fd == -1) {
@@ -184,4 +186,52 @@ int main(int argc, char *argv[]) {
         }
     }
     printf("\n");
+
+    struct pollfd fds[MAX_ID + 1] = {
+        {.fd = STDIN_FILENO, .events = POLLIN},
+    };
+    int peer_id[MAX_ID + 1];
+    int cnt = 1;
+    for (int i = 1; i < MAX_ID; i++) {
+        if (con_sock[i] != -1) {
+            struct pollfd fd = {con_sock[i], POLLIN};
+            peer_id[cnt] = i;
+            fds[cnt++] = fd;
+        }
+    }
+    while (1) {
+        if (poll(fds, cnt, -1) == -1) {
+            break;
+        }
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+            char line[64];
+            if (fgets(line, sizeof line, stdin) == NULL) {
+                break;
+            }
+            struct msg test_msg = {REQUEST, my_id, 1, 0};
+            for (int i = 0; i < MAX_ID; i++) {
+                if (con_sock[i] != -1) {
+                    if (send_msg(con_sock[i], test_msg) == -1) {
+                        perror("could not send message");
+                    }
+                }
+            }
+        }
+        for (int i = 1; i < cnt; i++) {
+            if (fds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
+                struct msg new_msg;
+                if (recv_msg(fds[i].fd, &new_msg) == 1) {
+                    printf("got msg %d, %d, %d, %d\n", new_msg.type, new_msg.id, new_msg.clk,
+                           new_msg.var);
+                } else {
+                    printf("peer %d disconnected\n", peer_id[i]);
+                    close(fds[i].fd);
+                    con_sock[peer_id[i]] = -1;
+                    fds[i].fd = -1;
+                }
+            }
+        }
+    }
+
+    return 0;
 }

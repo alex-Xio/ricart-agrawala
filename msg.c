@@ -8,7 +8,7 @@ int send_all(int fd, void *buf, size_t len) {
     size_t count = 0;
 
     while (count < len) {
-        ssize_t n = send(fd, p + count, len - count, 0);
+        ssize_t n = send(fd, p + count, len - count, MSG_NOSIGNAL);
         if (n == -1) {
             if (errno == EINTR) // signal
                 continue;
