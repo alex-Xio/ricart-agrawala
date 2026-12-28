@@ -37,10 +37,17 @@ struct node {
     bool waiting_for[MAX_ID];
     bool waiting_ack[MAX_ID];
     bool deferred[MAX_ID];
+    FILE *log;
 };
 
 struct node_info test_array[] = {
     {"127.0.0.1", 1, "5001"}, {"127.0.0.1", 2, "5002"}, {"127.0.0.1", 3, "5003"}};
+
+void log_event(struct node *n, const char *text, int value) {
+    printf("[clk %d] node %d: %s %d\n", n->clk, n->my_id, text, value);
+    fprintf(n->log, "[clk %d] node %d: %s %d\n", n->clk, n->my_id, text, value);
+    fflush(n->log);
+}
 
 void *get_in_addr(struct sockaddr *sa) {
     return &(((struct sockaddr_in *)sa)->sin_addr);
@@ -154,12 +161,12 @@ void check_enter(struct node *n) {
         }
     }
     n->state = HELD;
-    printf("[clk %d] node %d: enter critical section\n", n->clk, n->my_id);
+    log_event(n, "enter critical section, var =", n->var);
 }
 
 void on_enter(struct node *n) {
     if (n->state != RELEASED) {
-        printf("[clk %d] already waiting or inside\n", n->clk);
+        log_event(n, "enter refused - already waiting or inside critical section, var =", n->var);
         return;
     }
     n->state = WANTED;
@@ -169,7 +176,7 @@ void on_enter(struct node *n) {
     for (int i = 1; i < MAX_ID; i++) {
         n->waiting_for[i] = (n->con_sock[i] != -1);
         if (n->waiting_for[i]) {
-            printf("[clk %d] send REQUEST to %d\n", n->clk, i);
+            log_event(n, "send REQUEST to", i);
             if (send_msg(n->con_sock[i], req) != 1) {
                 perror("send REQUEST");
             }
@@ -179,24 +186,20 @@ void on_enter(struct node *n) {
 }
 
 void on_request(struct node *n, int from, int ts) {
-    if (n->clk > ts) {
-        n->clk += 1;
-    } else {
-        n->clk = ts + 1;
-    }
+    n->clk = (n->clk > ts ? n->clk : ts) + 1;
     bool inside = n->state == HELD;
     bool my_request_wins = n->req_clk < ts || (n->req_clk == ts && n->my_id < from);
     bool defer = inside || (n->state == WANTED && my_request_wins);
 
     if (defer) {
         n->deferred[from] = true;
-        printf("[clk %d] defer REQUEST from %d\n", n->clk, from);
+        log_event(n, "defer REQUEST from", from);
     } else {
         ++n->clk;
         struct msg rep = {REPLY, n->my_id, n->clk, n->var};
-        printf("[clk %d] send RESPONSE to %d\n", n->clk, from);
+        log_event(n, "send REPLY to", from);
         if (send_msg(n->con_sock[from], rep) != 1) {
-            perror("send RESPONSE");
+            perror("send REPLY");
         }
     }
 }
@@ -204,27 +207,8 @@ void on_request(struct node *n, int from, int ts) {
 void on_reply(struct node *n, int from, int ts) {
     n->clk = (n->clk > ts ? n->clk : ts) + 1;
     n->waiting_for[from] = false;
-    printf("[clk %d] got REPLY from %d\n", n->clk, from);
+    log_event(n, "got REPLY from", from);
     check_enter(n);
-}
-
-void on_leave(struct node *n) {
-    if (n->state != HELD) {
-        printf("[clk %d] not inside yet\n", n->clk);
-        return;
-    }
-    n->state = RELEASED;
-    for (int i = 1; i < MAX_ID; i++) {
-        if (n->deferred[i]) {
-            n->deferred[i] = false;
-            ++n->clk;
-            printf("[clk %d] send REPLY to %d\n", n->clk, i);
-            struct msg rep = {REPLY, n->my_id, n->clk, n->var};
-            if (send_msg(n->con_sock[i], rep) != 1) {
-                perror("send REPLY");
-            }
-        }
-    }
 }
 
 bool write_pending(struct node *n) {
@@ -235,24 +219,49 @@ bool write_pending(struct node *n) {
     }
     return false;
 }
-void on_write(struct node *n, int new_var) {
+
+void on_leave(struct node *n) {
     if (n->state != HELD) {
-        printf("[clk %d] cant write while not inside\n", n->clk);
+        log_event(n, "not inside critical section yet, var =", n->var);
         return;
     }
     if (write_pending(n)) {
-        printf("[clk %d] cant write while a write is pending\n", n->clk);
+        log_event(n, "can't leave - write is pending, var =", n->var);
+        return;
+    }
+    n->state = RELEASED;
+    for (int i = 1; i < MAX_ID; i++) {
+        if (n->deferred[i]) {
+            n->deferred[i] = false;
+            ++n->clk;
+            log_event(n, "send REPLY to", i);
+            struct msg rep = {REPLY, n->my_id, n->clk, n->var};
+            if (send_msg(n->con_sock[i], rep) != 1) {
+                perror("send REPLY");
+            }
+        }
+    }
+    log_event(n, "leave critical section, var =", n->var);
+}
+
+void on_write(struct node *n, int new_var) {
+    if (n->state != HELD) {
+        log_event(n, "can't write while not inside critical section, var =", n->var);
+        return;
+    }
+    if (write_pending(n)) {
+        log_event(n, "can't write while a write is pending, var =", n->var);
         return;
     }
 
-    printf("[clk %d] write var = %d\n", n->clk, new_var);
+    log_event(n, "write var =", new_var);
     n->var = new_var;
     ++n->clk;
 
     struct msg upd = {UPDATE, n->my_id, n->clk, n->var};
     for (int i = 1; i < MAX_ID; i++) {
         if (n->con_sock[i] != -1) {
-            printf("[clk %d] send UPDATE to %d\n", n->clk, i);
+            log_event(n, "send UPDATE to", i);
             n->waiting_ack[i] = true;
             if (send_msg(n->con_sock[i], upd) != 1) {
                 perror("send UPDATE");
@@ -261,8 +270,36 @@ void on_write(struct node *n, int new_var) {
     }
 }
 
+void on_read(struct node *n) {
+    if (n->state != HELD) {
+        log_event(n, "can't read while not inside critical section, var =", n->var);
+        return;
+    }
+    log_event(n, "read var =", n->var);
+}
+
+void on_update(struct node *n, int from, int ts, int value) {
+    n->clk = (n->clk > ts ? n->clk : ts) + 1;
+    ++n->clk;
+    log_event(n, "update var =", value);
+    n->var = value;
+    struct msg ack = {ACK, n->my_id, n->clk, n->var};
+    log_event(n, "send ACK to", from);
+    if (send_msg(n->con_sock[from], ack) != 1) {
+        perror("send ACK");
+    }
+}
+
+void on_ack(struct node *n, int from, int ts) {
+    n->clk = (n->clk > ts ? n->clk : ts) + 1;
+    n->waiting_ack[from] = false;
+    log_event(n, "got ACK from", from);
+    if (!write_pending(n)) {
+        log_event(n, "write complete, var =", n->var);
+    }
+}
 void disconnect_peer(struct node *n, struct pollfd *pfd, int from) {
-    printf("[clk %d] peer %d disconnected\n", n->clk, from);
+    log_event(n, "peer disconnected with id:", from);
     close(pfd->fd);
     pfd->fd = -1;
     n->con_sock[from] = -1;
@@ -285,8 +322,14 @@ void handle_peer(struct node *n, struct pollfd *pfd, int from) {
     case REPLY:
         on_reply(n, from, m.clk);
         break;
+    case UPDATE:
+        on_update(n, from, m.clk, m.var);
+        break;
+    case ACK:
+        on_ack(n, from, m.clk);
+        break;
     default:
-        printf("[clk %d] unexpected message from %d\n", n->clk, from);
+        log_event(n, "unexpected message from", from);
     }
 }
 
@@ -295,11 +338,14 @@ bool handle_stdin(struct node *n) {
     if (fgets(line, sizeof line, stdin) == NULL) {
         return false;
     }
-    if (strcmp(line, "enter\n") == 0) {
+    if (strcmp(line, "entercs\n") == 0) {
         on_enter(n);
     }
-    if (strcmp(line, "leave\n") == 0) {
+    if (strcmp(line, "leavecs\n") == 0) {
         on_leave(n);
+    }
+    if (strcmp(line, "read\n") == 0) {
+        on_read(n);
     }
     int value;
     if (sscanf(line, "write %d", &value) == 1) {
@@ -353,7 +399,7 @@ void run_loop(struct node *n) {
         if (n->con_sock[i] != -1) {
             fds[cnt] = (struct pollfd){.fd = n->con_sock[i], .events = POLLIN};
             peer_id[cnt++] = i;
-            printf("connected to %d\n", i);
+            log_event(n, "connected to", i);
         }
     }
 
@@ -384,6 +430,15 @@ int main(int argc, char *argv[]) {
     }
 
     struct node node = {.my_id = me->id, .con_sock = con_sock, .var = 0};
+
+    char name[32];
+    snprintf(name, sizeof name, "node%d.log", me->id);
+    node.log = fopen(name, "a");
+    if (node.log == NULL) {
+        perror("fopen");
+        return 1;
+    }
+
     run_loop(&node);
     return 0;
 }
