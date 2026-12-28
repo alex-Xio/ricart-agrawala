@@ -30,6 +30,7 @@ enum state { RELEASED, WANTED, HELD };
 struct node {
     int my_id;
     int *con_sock;
+    int lis_sock;
     enum state state;
     int clk;
     int req_clk;
@@ -388,7 +389,7 @@ int setup_mesh(struct node_info *me, int *con_sock) {
             return -1;
         con_sock[m.id] = fd;
     }
-    return 0;
+    return listen_sock;
 }
 
 void run_loop(struct node *n) {
@@ -424,12 +425,13 @@ int main(int argc, char *argv[]) {
 
     int con_sock[MAX_ID];
     memset(con_sock, -1, sizeof con_sock);
-    if (setup_mesh(me, con_sock) == -1) {
+    int lis_sock = setup_mesh(me, con_sock);
+    if (lis_sock == -1) {
         fprintf(stderr, "mesh setup failed\n");
         return 1;
     }
 
-    struct node node = {.my_id = me->id, .con_sock = con_sock, .var = 0};
+    struct node node = {.my_id = me->id, .con_sock = con_sock, .lis_sock = lis_sock, .var = 0};
 
     char name[32];
     snprintf(name, sizeof name, "node%d.log", me->id);
