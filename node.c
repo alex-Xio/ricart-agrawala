@@ -128,7 +128,7 @@ int connect_to(char *host, char *port) {
         }
 
         inet_ntop(p->ai_family, get_in_addr((struct sockaddr *)p->ai_addr), s, sizeof s);
-        printf("client: attempting connection to %s\n", s);
+        printf("client: attempting connection to %s:%s\n", s, port);
 
         if (connect(sockfd, p->ai_addr, p->ai_addrlen) == -1) {
             perror("client: connect");
@@ -369,7 +369,7 @@ int setup_mesh(struct node_info *me, int *con_sock) {
         return -1;
     }
 
-    struct msg hello = {HELLO, me->id, 0, 0};
+    struct msg hello = {JOIN, me->id, 0, 0};
     for (size_t i = 0; i < NELEMS(test_array); i++) {
         struct node_info *peer = &test_array[i];
         if (peer->id >= me->id)
@@ -385,8 +385,7 @@ int setup_mesh(struct node_info *me, int *con_sock) {
             continue;
         int fd = accept(listen_sock, NULL, NULL);
         struct msg m;
-        if (fd == -1 || recv_msg(fd, &m) != 1 || m.type != HELLO || m.id <= me->id ||
-            m.id >= MAX_ID)
+        if (fd == -1 || recv_msg(fd, &m) != 1 || m.type != JOIN || m.id <= me->id || m.id >= MAX_ID)
             return -1;
         con_sock[m.id] = fd;
     }
@@ -401,14 +400,50 @@ void handle_join(struct node *n) {
 
     struct msg recieved;
     int status = recv_msg(fd, &recieved);
-    if (status != 1 || recieved.type != HELLO || recieved.id < 1 || recieved.id >= MAX_ID ||
+    if (status != 1 || recieved.type != JOIN || recieved.id < 1 || recieved.id >= MAX_ID ||
         recieved.id == n->my_id || n->con_sock[recieved.id] != -1) {
         log_event(n, "connection on listening socket was rejected. lis_sock fd:", n->lis_sock);
         close(fd);
         return;
     }
     n->con_sock[recieved.id] = fd;
+    n->clk = (n->clk > recieved.clk ? n->clk : recieved.clk) + 1;
     log_event(n, "node joined with id", recieved.id);
+    struct msg join_ack = {JOIN_ACK, n->my_id, ++n->clk, n->var};
+
+    log_event(n, "send JOIN_ACK to", recieved.id);
+    int join_status = send_msg(n->con_sock[recieved.id], join_ack);
+    if (join_status != 1) {
+        perror("send JOIN_ACK");
+    }
+}
+
+int join_system(struct node *n) {
+    int joined = 0;
+    for (size_t i = 0; i < NELEMS(test_array); i++) {
+        struct node_info *peer = &test_array[i];
+        if (peer->id == n->my_id)
+            continue;
+
+        int fd = connect_to(peer->ip, peer->port);
+        if (fd == -1)
+            continue;
+
+        struct msg join = {JOIN, n->my_id, ++n->clk, 0};
+        struct msg ack;
+        if (send_msg(fd, join) != 1 || recv_msg(fd, &ack) != 1 || ack.type != JOIN_ACK) {
+            log_event(n, "join failed with node", peer->id);
+            close(fd);
+            continue;
+        }
+
+        n->clk = (n->clk > ack.clk ? n->clk : ack.clk) + 1;
+        n->var = ack.var;
+        n->con_sock[peer->id] = fd;
+        log_event(n, "joined node", peer->id);
+        joined++;
+    }
+    return joined;
 }
 
 void run_loop(struct node *n) {
@@ -449,17 +484,17 @@ void run_loop(struct node *n) {
 }
 
 int main(int argc, char *argv[]) {
-    struct node_info *me = argc == 2 ? find_config(atoi(argv[1])) : NULL;
+    bool join = argc == 3 && strcmp(argv[2], "join") == 0;
+    struct node_info *me = (argc == 2 || join) ? find_config(atoi(argv[1])) : NULL;
     if (me == NULL) {
-        fprintf(stderr, "usage: node <id from config>\n");
+        fprintf(stderr, "usage: node <id> [join]\n");
         return 1;
     }
 
     int con_sock[MAX_ID];
     memset(con_sock, -1, sizeof con_sock);
-    int lis_sock = setup_mesh(me, con_sock);
+    int lis_sock = listen_on(me->port);
     if (lis_sock == -1) {
-        fprintf(stderr, "mesh setup failed\n");
         return 1;
     }
 
@@ -470,6 +505,11 @@ int main(int argc, char *argv[]) {
     node.log = fopen(name, "a");
     if (node.log == NULL) {
         perror("fopen");
+        return 1;
+    }
+
+    if (join && join_system(&node) == 0) {
+        fprintf(stderr, "nobody to join\n");
         return 1;
     }
 

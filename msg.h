@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-enum msg_type { REQUEST, REPLY, HELLO, UPDATE, ACK };
+enum msg_type { REQUEST, REPLY, UPDATE, ACK, JOIN, JOIN_ACK };
 
 struct msg {
     enum msg_type type;
