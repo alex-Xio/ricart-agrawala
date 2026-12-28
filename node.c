@@ -396,6 +396,25 @@ int join_system(struct node *n) {
     return joined;
 }
 
+void on_kill(struct node *n) {
+    n->in_system = false;
+    n->state = RELEASED;
+    for (int i = 0; i < MAX_ID; i++) {
+        n->deferred[i] = false;
+        n->waiting_ack[i] = false;
+        n->waiting_for[i] = false;
+        if (n->con_sock[i] != -1) {
+            close(n->con_sock[i]);
+            n->con_sock[i] = -1;
+        }
+    }
+    log_event(n, "killed node, id = ", n->my_id);
+}
+
+void on_revive(struct node *n) {
+    log_event(n, "revive node, id = ", n->my_id);
+    join_system(n);
+}
 bool handle_stdin(struct node *n) {
     char line[64];
     if (fgets(line, sizeof line, stdin) == NULL) {
@@ -415,6 +434,12 @@ bool handle_stdin(struct node *n) {
     }
     if (strcmp(line, "leave\n") == 0) {
         on_system_leave(n);
+    }
+    if (strcmp(line, "kill\n") == 0) {
+        on_kill(n);
+    }
+    if (strcmp(line, "revive\n") == 0) {
+        on_revive(n);
     }
     int value;
     if (sscanf(line, "write %d", &value) == 1) {
