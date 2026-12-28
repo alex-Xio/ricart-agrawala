@@ -419,10 +419,10 @@ void run_loop(struct node *n) {
                 int acc_fd = accept(fds[1].fd, NULL, NULL);
                 if (acc_fd == -1) {
                     perror("couldn't accept on listening socket");
-                    break;
+                } else {
+                    log_event(n, "accepted on listening socket, fd:", acc_fd);
+                    close(acc_fd);
                 }
-                log_event(n, "accepted on listening socket, fd:", acc_fd);
-                close(acc_fd);
             }
             for (int i = 2; i < cnt; i++) {
                 if (fds[i].revents & (POLLIN | POLLHUP | POLLERR))
