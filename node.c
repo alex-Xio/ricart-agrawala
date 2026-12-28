@@ -365,8 +365,9 @@ struct node_info *find_config(int id) {
 
 int setup_mesh(struct node_info *me, int *con_sock) {
     int listen_sock = listen_on(me->port);
-    if (listen_sock == -1)
+    if (listen_sock == -1) {
         return -1;
+    }
 
     struct msg hello = {HELLO, me->id, 0, 0};
     for (size_t i = 0; i < NELEMS(test_array); i++) {
@@ -390,6 +391,24 @@ int setup_mesh(struct node_info *me, int *con_sock) {
         con_sock[m.id] = fd;
     }
     return listen_sock;
+}
+void handle_join(struct node *n) {
+    int fd = accept(n->lis_sock, NULL, NULL);
+    if (fd == -1) {
+        log_event(n, "could not accept connection on listening socket:", n->lis_sock);
+        return;
+    }
+
+    struct msg recieved;
+    int status = recv_msg(fd, &recieved);
+    if (status != 1 || recieved.type != HELLO || recieved.id < 1 || recieved.id >= MAX_ID ||
+        recieved.id == n->my_id || n->con_sock[recieved.id] != -1) {
+        log_event(n, "connection on listening socket was rejected. lis_sock fd:", n->lis_sock);
+        close(fd);
+        return;
+    }
+    n->con_sock[recieved.id] = fd;
+    log_event(n, "node joined with id", recieved.id);
 }
 
 void run_loop(struct node *n) {
@@ -416,13 +435,7 @@ void run_loop(struct node *n) {
                     break;
             }
             if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
-                int acc_fd = accept(fds[1].fd, NULL, NULL);
-                if (acc_fd == -1) {
-                    perror("couldn't accept on listening socket");
-                } else {
-                    log_event(n, "accepted on listening socket, fd:", acc_fd);
-                    close(acc_fd);
-                }
+                handle_join(n);
             }
             for (int i = 2; i < cnt; i++) {
                 if (fds[i].revents & (POLLIN | POLLHUP | POLLERR))
