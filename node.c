@@ -38,6 +38,7 @@ struct node {
     bool waiting_for[MAX_ID];
     bool waiting_ack[MAX_ID];
     bool deferred[MAX_ID];
+    bool in_system;
     FILE *log;
 };
 
@@ -141,6 +142,7 @@ int connect_to(char *host, char *port) {
 
     if (p == NULL) {
         fprintf(stderr, "client: failed to connect\n");
+        freeaddrinfo(servinfo);
         return -1;
     }
 
@@ -168,6 +170,10 @@ void check_enter(struct node *n) {
 void on_enter(struct node *n) {
     if (n->state != RELEASED) {
         log_event(n, "enter refused - already waiting or inside critical section, var =", n->var);
+        return;
+    }
+    if (!n->in_system) {
+        log_event(n, "not entering - not in system, id =", n->my_id);
         return;
     }
     n->state = WANTED;
@@ -228,6 +234,10 @@ void on_leave(struct node *n) {
     }
     if (write_pending(n)) {
         log_event(n, "can't leave - write is pending, var =", n->var);
+        return;
+    }
+    if (!n->in_system) {
+        log_event(n, "can't leave - not in system, id =", n->my_id);
         return;
     }
     n->state = RELEASED;
@@ -310,6 +320,26 @@ void disconnect_peer(struct node *n, struct pollfd *pfd, int from) {
     check_enter(n);
 }
 
+void on_system_leave(struct node *n) {
+    if (!n->in_system) {
+        log_event(n, "can't leave - not in system, id =", n->my_id);
+        return;
+    }
+    if (n->state != RELEASED) {
+        log_event(n, "can't leave while waiting or inside critical section, id =", n->my_id);
+        return;
+    }
+    for (int i = 1; i < MAX_ID; i++) {
+        if (n->con_sock[i] != -1) {
+            close(n->con_sock[i]);
+            n->con_sock[i] = -1;
+        }
+    }
+
+    n->in_system = false;
+    log_event(n, "left network, id =", n->my_id);
+}
+
 void handle_peer(struct node *n, struct pollfd *pfd, int from) {
     struct msg m;
     if (recv_msg(pfd->fd, &m) != 1) {
@@ -333,6 +363,38 @@ void handle_peer(struct node *n, struct pollfd *pfd, int from) {
         log_event(n, "unexpected message from", from);
     }
 }
+int join_system(struct node *n) {
+    if (n->in_system) {
+        log_event(n, "can't join - already in system, id =", n->my_id);
+        return -1;
+    }
+    int joined = 0;
+    for (size_t i = 0; i < NELEMS(test_array); i++) {
+        struct node_info *peer = &test_array[i];
+        if (peer->id == n->my_id)
+            continue;
+
+        int fd = connect_to(peer->ip, peer->port);
+        if (fd == -1)
+            continue;
+
+        struct msg join = {JOIN, n->my_id, ++n->clk, 0};
+        struct msg ack;
+        if (send_msg(fd, join) != 1 || recv_msg(fd, &ack) != 1 || ack.type != JOIN_ACK) {
+            log_event(n, "join failed with node", peer->id);
+            close(fd);
+            continue;
+        }
+
+        n->clk = (n->clk > ack.clk ? n->clk : ack.clk) + 1;
+        n->var = ack.var;
+        n->con_sock[peer->id] = fd;
+        log_event(n, "joined node", peer->id);
+        joined++;
+    }
+    n->in_system = true;
+    return joined;
+}
 
 bool handle_stdin(struct node *n) {
     char line[64];
@@ -347,6 +409,12 @@ bool handle_stdin(struct node *n) {
     }
     if (strcmp(line, "read\n") == 0) {
         on_read(n);
+    }
+    if (strcmp(line, "join\n") == 0) {
+        join_system(n);
+    }
+    if (strcmp(line, "leave\n") == 0) {
+        on_system_leave(n);
     }
     int value;
     if (sscanf(line, "write %d", &value) == 1) {
@@ -397,6 +465,11 @@ void handle_join(struct node *n) {
         log_event(n, "could not accept connection on listening socket:", n->lis_sock);
         return;
     }
+    if (!n->in_system) {
+        log_event(n, "not handling join - not in system, id =", n->my_id);
+        close(fd);
+        return;
+    }
 
     struct msg recieved;
     int status = recv_msg(fd, &recieved);
@@ -416,34 +489,6 @@ void handle_join(struct node *n) {
     if (join_status != 1) {
         perror("send JOIN_ACK");
     }
-}
-
-int join_system(struct node *n) {
-    int joined = 0;
-    for (size_t i = 0; i < NELEMS(test_array); i++) {
-        struct node_info *peer = &test_array[i];
-        if (peer->id == n->my_id)
-            continue;
-
-        int fd = connect_to(peer->ip, peer->port);
-        if (fd == -1)
-            continue;
-
-        struct msg join = {JOIN, n->my_id, ++n->clk, 0};
-        struct msg ack;
-        if (send_msg(fd, join) != 1 || recv_msg(fd, &ack) != 1 || ack.type != JOIN_ACK) {
-            log_event(n, "join failed with node", peer->id);
-            close(fd);
-            continue;
-        }
-
-        n->clk = (n->clk > ack.clk ? n->clk : ack.clk) + 1;
-        n->var = ack.var;
-        n->con_sock[peer->id] = fd;
-        log_event(n, "joined node", peer->id);
-        joined++;
-    }
-    return joined;
 }
 
 void run_loop(struct node *n) {
@@ -466,15 +511,18 @@ void run_loop(struct node *n) {
         }
         if (poll(fds, cnt, -1) != -1) {
             if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-                if (!handle_stdin(n))
+                if (!handle_stdin(n)) {
                     break;
+                }
+                continue;
             }
             if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
                 handle_join(n);
             }
             for (int i = 2; i < cnt; i++) {
-                if (fds[i].revents & (POLLIN | POLLHUP | POLLERR))
+                if (fds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
                     handle_peer(n, &fds[i], peer_id[i]);
+                }
             }
         } else {
             perror("failed to poll");
@@ -498,7 +546,8 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    struct node node = {.my_id = me->id, .con_sock = con_sock, .lis_sock = lis_sock, .var = 0};
+    struct node node = {
+        .my_id = me->id, .con_sock = con_sock, .lis_sock = lis_sock, .var = 0, .in_system = false};
 
     char name[32];
     snprintf(name, sizeof name, "node%d.log", me->id);
