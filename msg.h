@@ -19,6 +19,8 @@ struct wire_msg {
     uint32_t var;
 };
 
+void set_delay(int d);
+
 int send_all(int fd, void *buf, size_t len);
 int send_msg(int fd, struct msg message);
 int recv_all(int fd, void *buf, size_t len);

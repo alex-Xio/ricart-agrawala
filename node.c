@@ -445,6 +445,9 @@ bool handle_stdin(struct node *n) {
     if (sscanf(line, "write %d", &value) == 1) {
         on_write(n, value);
     }
+    if (sscanf(line, "delay %d", &value) == 1) {
+        set_delay(value);
+    }
     return true;
 }
 

@@ -2,6 +2,13 @@
 #include <sys/socket.h>
 #include <errno.h>
 #include <arpa/inet.h>
+#include <unistd.h>
+
+static int delay = 0;
+
+void set_delay(int d) {
+    delay = d;
+}
 
 int send_all(int fd, void *buf, size_t len) {
     char *p = buf;
@@ -22,6 +29,7 @@ int send_all(int fd, void *buf, size_t len) {
 int send_msg(int fd, struct msg message) {
     struct wire_msg wire_message = {htonl(message.type), htonl(message.id), htonl(message.clk),
                                     htonl(message.var)};
+    usleep(1000 * delay);
     return send_all(fd, &wire_message, sizeof(struct wire_msg));
 }
 
