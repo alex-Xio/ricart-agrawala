@@ -33,6 +33,7 @@ struct node {
     enum state state;
     int clk;
     int req_clk;
+    int var;
     bool waiting_for[MAX_ID];
     bool deferred[MAX_ID];
 };
@@ -163,7 +164,7 @@ void on_enter(struct node *n) {
     n->state = WANTED;
     n->req_clk = ++n->clk;
 
-    struct msg req = {REQUEST, n->my_id, n->req_clk, 0};
+    struct msg req = {REQUEST, n->my_id, n->req_clk, n->var};
     for (int i = 1; i < MAX_ID; i++) {
         n->waiting_for[i] = (n->con_sock[i] != -1);
         if (n->waiting_for[i]) {
@@ -191,7 +192,7 @@ void on_request(struct node *n, int from, int ts) {
         printf("[clk %d] defer REQUEST from %d\n", n->clk, from);
     } else {
         ++n->clk;
-        struct msg rep = {REPLY, n->my_id, n->clk, 0};
+        struct msg rep = {REPLY, n->my_id, n->clk, n->var};
         printf("[clk %d] send RESPONSE to %d\n", n->clk, from);
         if (send_msg(n->con_sock[from], rep) != 1) {
             perror("send RESPONSE");
@@ -217,7 +218,7 @@ void on_leave(struct node *n) {
             n->deferred[i] = false;
             ++n->clk;
             printf("[clk %d] send REPLY to %d\n", n->clk, i);
-            struct msg rep = {REPLY, n->my_id, n->clk, 0};
+            struct msg rep = {REPLY, n->my_id, n->clk, n->var};
             if (send_msg(n->con_sock[i], rep) != 1) {
                 perror("send REPLY");
             }
@@ -339,7 +340,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    struct node node = {.my_id = me->id, .con_sock = con_sock};
+    struct node node = {.my_id = me->id, .con_sock = con_sock, .var = 0};
     run_loop(&node);
     return 0;
 }
