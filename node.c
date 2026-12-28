@@ -35,6 +35,7 @@ struct node {
     int req_clk;
     int var;
     bool waiting_for[MAX_ID];
+    bool waiting_ack[MAX_ID];
     bool deferred[MAX_ID];
 };
 
@@ -226,12 +227,47 @@ void on_leave(struct node *n) {
     }
 }
 
+bool write_pending(struct node *n) {
+    for (int i = 0; i < MAX_ID; i++) {
+        if (n->waiting_ack[i] == true) {
+            return true;
+        }
+    }
+    return false;
+}
+void on_write(struct node *n, int new_var) {
+    if (n->state != HELD) {
+        printf("[clk %d] cant write while not inside\n", n->clk);
+        return;
+    }
+    if (write_pending(n)) {
+        printf("[clk %d] cant write while a write is pending\n", n->clk);
+        return;
+    }
+
+    printf("[clk %d] write var = %d\n", n->clk, new_var);
+    n->var = new_var;
+    ++n->clk;
+
+    struct msg upd = {UPDATE, n->my_id, n->clk, n->var};
+    for (int i = 1; i < MAX_ID; i++) {
+        if (n->con_sock[i] != -1) {
+            printf("[clk %d] send UPDATE to %d\n", n->clk, i);
+            n->waiting_ack[i] = true;
+            if (send_msg(n->con_sock[i], upd) != 1) {
+                perror("send UPDATE");
+            }
+        }
+    }
+}
+
 void disconnect_peer(struct node *n, struct pollfd *pfd, int from) {
     printf("[clk %d] peer %d disconnected\n", n->clk, from);
     close(pfd->fd);
     pfd->fd = -1;
     n->con_sock[from] = -1;
     n->waiting_for[from] = false;
+    n->waiting_ack[from] = false;
     n->deferred[from] = false;
     check_enter(n);
 }
@@ -256,12 +292,19 @@ void handle_peer(struct node *n, struct pollfd *pfd, int from) {
 
 bool handle_stdin(struct node *n) {
     char line[64];
-    if (fgets(line, sizeof line, stdin) == NULL)
+    if (fgets(line, sizeof line, stdin) == NULL) {
         return false;
-    if (strcmp(line, "enter\n") == 0)
+    }
+    if (strcmp(line, "enter\n") == 0) {
         on_enter(n);
-    if (strcmp(line, "leave\n") == 0)
+    }
+    if (strcmp(line, "leave\n") == 0) {
         on_leave(n);
+    }
+    int value;
+    if (sscanf(line, "write %d", &value) == 1) {
+        on_write(n, value);
+    }
     return true;
 }
 
