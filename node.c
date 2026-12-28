@@ -393,25 +393,44 @@ int setup_mesh(struct node_info *me, int *con_sock) {
 }
 
 void run_loop(struct node *n) {
-    struct pollfd fds[MAX_ID + 1] = {{.fd = STDIN_FILENO, .events = POLLIN}};
-    int peer_id[MAX_ID + 1];
-    int cnt = 1;
+    struct pollfd fds[MAX_ID + 1] = {{.fd = STDIN_FILENO, .events = POLLIN},
+                                     {n->lis_sock, POLLIN, 0}};
+    int peer_id[MAX_ID + 1], cnt;
     for (int i = 1; i < MAX_ID; i++) {
         if (n->con_sock[i] != -1) {
-            fds[cnt] = (struct pollfd){.fd = n->con_sock[i], .events = POLLIN};
-            peer_id[cnt++] = i;
             log_event(n, "connected to", i);
         }
     }
+    while (1) {
+        cnt = 2;
 
-    while (poll(fds, cnt, -1) != -1) {
-        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-            if (!handle_stdin(n))
-                break;
+        for (int i = 1; i < MAX_ID; i++) {
+            if (n->con_sock[i] != -1) {
+                fds[cnt] = (struct pollfd){.fd = n->con_sock[i], .events = POLLIN};
+                peer_id[cnt++] = i;
+            }
         }
-        for (int i = 1; i < cnt; i++) {
-            if (fds[i].revents & (POLLIN | POLLHUP | POLLERR))
-                handle_peer(n, &fds[i], peer_id[i]);
+        if (poll(fds, cnt, -1) != -1) {
+            if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+                if (!handle_stdin(n))
+                    break;
+            }
+            if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+                int acc_fd = accept(fds[1].fd, NULL, NULL);
+                if (acc_fd == -1) {
+                    perror("couldn't accept on listening socket");
+                    break;
+                }
+                log_event(n, "accepted on listening socket, fd:", acc_fd);
+                close(acc_fd);
+            }
+            for (int i = 2; i < cnt; i++) {
+                if (fds[i].revents & (POLLIN | POLLHUP | POLLERR))
+                    handle_peer(n, &fds[i], peer_id[i]);
+            }
+        } else {
+            perror("failed to poll");
+            break;
         }
     }
 }
