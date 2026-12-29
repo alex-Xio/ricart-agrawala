@@ -15,6 +15,7 @@
 #include <stdbool.h>
 #include "msg.h"
 #include "node.h"
+#include "rest.h"
 
 #define BACKLOG 10
 #define MAX_ID 4
@@ -395,35 +396,26 @@ void on_revive(struct node *n) {
 }
 bool handle_stdin(struct node *n) {
     char line[64];
+    int value;
     if (fgets(line, sizeof line, stdin) == NULL) {
         return false;
-    }
-    if (strcmp(line, "entercs\n") == 0) {
+    } else if (strcmp(line, "entercs\n") == 0) {
         on_enter(n);
-    }
-    if (strcmp(line, "leavecs\n") == 0) {
+    } else if (strcmp(line, "leavecs\n") == 0) {
         on_leave(n);
-    }
-    if (strcmp(line, "read\n") == 0) {
+    } else if (strcmp(line, "read\n") == 0) {
         on_read(n);
-    }
-    if (strcmp(line, "join\n") == 0) {
+    } else if (strcmp(line, "join\n") == 0) {
         join_system(n);
-    }
-    if (strcmp(line, "leave\n") == 0) {
+    } else if (strcmp(line, "leave\n") == 0) {
         on_system_leave(n);
-    }
-    if (strcmp(line, "kill\n") == 0) {
+    } else if (strcmp(line, "kill\n") == 0) {
         on_kill(n);
-    }
-    if (strcmp(line, "revive\n") == 0) {
+    } else if (strcmp(line, "revive\n") == 0) {
         on_revive(n);
-    }
-    int value;
-    if (sscanf(line, "write %d", &value) == 1) {
+    } else if (sscanf(line, "write %d", &value) == 1) {
         on_write(n, value);
-    }
-    if (sscanf(line, "delay %d", &value) == 1) {
+    } else if (sscanf(line, "delay %d", &value) == 1) {
         set_delay(value);
     }
     return true;
@@ -437,34 +429,6 @@ struct node_info *find_config(int id) {
     return NULL;
 }
 
-int setup_mesh(struct node_info *me, int *con_sock) {
-    int listen_sock = listen_on(me->port);
-    if (listen_sock == -1) {
-        return -1;
-    }
-
-    struct msg hello = {JOIN, me->id, 0, 0};
-    for (size_t i = 0; i < NELEMS(test_array); i++) {
-        struct node_info *peer = &test_array[i];
-        if (peer->id >= me->id)
-            continue;
-        int fd = connect_to(peer->ip, peer->port);
-        if (fd == -1 || send_msg(fd, hello) != 1)
-            return -1;
-        con_sock[peer->id] = fd;
-    }
-
-    for (size_t i = 0; i < NELEMS(test_array); i++) {
-        if (test_array[i].id <= me->id)
-            continue;
-        int fd = accept(listen_sock, NULL, NULL);
-        struct msg m;
-        if (fd == -1 || recv_msg(fd, &m) != 1 || m.type != JOIN || m.id <= me->id || m.id >= MAX_ID)
-            return -1;
-        con_sock[m.id] = fd;
-    }
-    return listen_sock;
-}
 void handle_join(struct node *n) {
     int fd = accept(n->lis_sock, NULL, NULL);
     if (fd == -1) {
@@ -498,16 +462,16 @@ void handle_join(struct node *n) {
 }
 
 void run_loop(struct node *n) {
-    struct pollfd fds[MAX_ID + 1] = {{.fd = STDIN_FILENO, .events = POLLIN},
-                                     {n->lis_sock, POLLIN, 0}};
-    int peer_id[MAX_ID + 1], cnt;
+    struct pollfd fds[MAX_ID + 2] = {
+        {.fd = STDIN_FILENO, .events = POLLIN}, {n->lis_sock, POLLIN, 0}, {n->api_sock, POLLIN, 0}};
+    int peer_id[MAX_ID + 2], cnt;
     for (int i = 1; i < MAX_ID; i++) {
         if (n->con_sock[i] != -1) {
             log_event(n, "connected to", i);
         }
     }
     while (1) {
-        cnt = 2;
+        cnt = 3;
 
         for (int i = 1; i < MAX_ID; i++) {
             if (n->con_sock[i] != -1) {
@@ -525,7 +489,11 @@ void run_loop(struct node *n) {
             if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
                 handle_join(n);
             }
-            for (int i = 2; i < cnt; i++) {
+            if (fds[2].revents & (POLLIN | POLLHUP | POLLERR)) {
+                handle_api(n, n->api_sock);
+                continue;
+            }
+            for (int i = 3; i < cnt; i++) {
                 if (fds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
                     handle_peer(n, &fds[i], peer_id[i]);
                 }
@@ -552,8 +520,19 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    struct node node = {
-        .my_id = me->id, .con_sock = con_sock, .lis_sock = lis_sock, .var = 0, .in_system = false};
+    char rest_port[5];
+    sprintf(rest_port, "%d", me->id + REST_PORT_BASE);
+    int api_sock = listen_on(rest_port);
+    if (api_sock == -1) {
+        return 1;
+    }
+
+    struct node node = {.my_id = me->id,
+                        .con_sock = con_sock,
+                        .lis_sock = lis_sock,
+                        .api_sock = api_sock,
+                        .var = 0,
+                        .in_system = !join};
 
     char name[32];
     snprintf(name, sizeof name, "node%d.log", me->id);
@@ -563,7 +542,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    if (join && join_system(&node) == 0) {
+    if (join && join_system(&node) < 1) {
         fprintf(stderr, "nobody to join\n");
         return 1;
     }

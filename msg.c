@@ -7,6 +7,9 @@
 static int delay = 0;
 
 void set_delay(int d) {
+    if (d < 0) {
+        return;
+    }
     delay = d;
 }
 

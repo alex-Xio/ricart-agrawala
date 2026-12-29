@@ -1,8 +1,12 @@
+#ifndef NODE_H
+#define NODE_H
 #include <netinet/in.h>
 #include <stdio.h>
+#include <stdbool.h>
 #include "msg.h"
 
 #define MAX_ID 4
+#define REST_PORT_BASE 8000
 
 struct node_info {
     char ip[INET_ADDRSTRLEN];
@@ -16,6 +20,7 @@ struct node {
     int my_id;
     int *con_sock;
     int lis_sock;
+    int api_sock;
     enum state state;
     int clk;
     int req_clk;
@@ -39,9 +44,7 @@ void on_write(struct node *n, int new_var);
 void on_read(struct node *n);
 void on_update(struct node *n, int from, int ts, int value);
 void on_ack(struct node *n, int from, int ts);
-void disconnect_peer(struct node *n, struct pollfd *pfd, int from);
 void on_system_leave(struct node *n);
-void handle_peer(struct node *n, struct pollfd *pfd, int from);
 int join_system(struct node *n);
 void on_kill(struct node *n);
 void on_revive(struct node *n);
@@ -49,3 +52,5 @@ bool handle_stdin(struct node *n);
 struct node_info *find_config(int id);
 int setup_mesh(struct node_info *me, int *con_sock);
 void handle_join(struct node *n);
+
+#endif /* ifndef NODE_H */
