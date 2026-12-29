@@ -12,35 +12,13 @@
 #include <sys/wait.h>
 #include <signal.h>
 #include <poll.h>
-#include "msg.h"
 #include <stdbool.h>
+#include "msg.h"
+#include "node.h"
 
 #define BACKLOG 10
 #define MAX_ID 4
 #define NELEMS(x) (sizeof(x) / sizeof((x)[0]))
-
-struct node_info {
-    char ip[INET_ADDRSTRLEN];
-    uint16_t id;
-    char port[6];
-};
-
-enum state { RELEASED, WANTED, HELD };
-
-struct node {
-    int my_id;
-    int *con_sock;
-    int lis_sock;
-    enum state state;
-    int clk;
-    int req_clk;
-    int var;
-    bool waiting_for[MAX_ID];
-    bool waiting_ack[MAX_ID];
-    bool deferred[MAX_ID];
-    bool in_system;
-    FILE *log;
-};
 
 struct node_info test_array[] = {
     {"127.0.0.1", 1, "5001"}, {"127.0.0.1", 2, "5002"}, {"127.0.0.1", 3, "5003"}};
