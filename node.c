@@ -36,14 +36,17 @@ int load_config(const char *path) {
             continue;
         }
 
-        struct node_info x;
-        if (sscanf(line, "%hu %15s %5s %5s", &x.id, x.ip, x.port, x.api_port) != 4 || x.id < 1 ||
-            x.id >= MAX_ID || count >= MAX_ID) {
+        struct node_info x = {0};
+        int scan = sscanf(line, "%hu %15s %5s %5s", &x.id, x.ip, x.port, x.api_port);
+
+        if (scan != 4 || x.id < 1 || x.id >= MAX_ID || node_list[x.id].used) {
             fprintf(stderr, "bad config line: %s", line);
             fclose(f);
             return -1;
         }
-        node_list[count++] = x;
+        x.used = true;
+        node_list[x.id] = x;
+        count++;
     }
     fclose(f);
     return count;
@@ -373,9 +376,9 @@ int join_system(struct node *n) {
         return -1;
     }
     int joined = 0;
-    for (int i = 0; i < node_count; i++) {
+    for (int i = 1; i < MAX_ID; i++) {
         struct node_info *peer = &node_list[i];
-        if (peer->id == n->my_id) {
+        if (!peer->used || peer->id == n->my_id) {
             continue;
         }
 
@@ -384,7 +387,7 @@ int join_system(struct node *n) {
             continue;
         }
 
-        struct msg join = {JOIN, n->my_id, ++n->clk, 0};
+        struct msg join = {JOIN, n->my_id, ++n->clk, atoi(node_list[n->my_id].port)};
         struct msg ack;
         if (send_msg(fd, join) != 1 || recv_msg(fd, &ack) != 1 || ack.type != JOIN_ACK) {
             log_event(n, "join failed with node", peer->id);
@@ -449,16 +452,16 @@ bool handle_stdin(struct node *n) {
 }
 
 struct node_info *find_config(int id) {
-    for (int i = 0; i < node_count; i++) {
-        if (node_list[i].id == id) {
-            return &node_list[i];
-        }
+    if (id >= MAX_ID || id < 1 || !node_list[id].used) {
+        return NULL;
     }
-    return NULL;
+    return &node_list[id];
 }
 
 void handle_join(struct node *n) {
-    int fd = accept(n->lis_sock, NULL, NULL);
+    struct sockaddr_in addr;
+    socklen_t len = sizeof addr;
+    int fd = accept(n->lis_sock, (struct sockaddr *)&addr, &len);
     if (fd == -1) {
         log_event(n, "could not accept connection on listening socket:", n->lis_sock);
         return;
@@ -472,13 +475,22 @@ void handle_join(struct node *n) {
     struct msg recieved;
     int status = recv_msg(fd, &recieved);
     if (status != 1 || recieved.type != JOIN || recieved.id < 1 || recieved.id >= MAX_ID ||
-        recieved.id == n->my_id || n->con_sock[recieved.id] != -1) {
+        recieved.id == n->my_id || n->con_sock[recieved.id] != -1 || recieved.var < 1 ||
+        recieved.var > 65535) {
         log_event(n, "connection on listening socket was rejected. lis_sock fd:", n->lis_sock);
         close(fd);
         return;
     }
     n->con_sock[recieved.id] = fd;
     n->clk = (n->clk > recieved.clk ? n->clk : recieved.clk) + 1;
+
+    struct node_info *peer = &node_list[recieved.id];
+    peer->id = recieved.id;
+    inet_ntop(AF_INET, &addr.sin_addr, peer->ip, sizeof peer->ip);
+    snprintf(peer->port, sizeof peer->port, "%u", (unsigned)recieved.var);
+    peer->used = true;
+    printf("recorded node %u at %s:%s\n", (unsigned)peer->id, peer->ip, peer->port);
+
     log_event(n, "node joined with id", recieved.id);
     struct msg join_ack = {JOIN_ACK, n->my_id, ++n->clk, n->var};
 

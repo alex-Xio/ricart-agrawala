@@ -13,6 +13,7 @@ struct node_info {
     uint16_t id;
     char port[6];
     char api_port[6];
+    bool used;
 };
 
 enum state { RELEASED, WANTED, HELD };

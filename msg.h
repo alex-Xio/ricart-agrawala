@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <netinet/in.h>
 
 enum msg_type { REQUEST, REPLY, UPDATE, ACK, JOIN, JOIN_ACK };
 
@@ -17,6 +18,12 @@ struct wire_msg {
     uint32_t id;
     uint32_t clk;
     uint32_t var;
+};
+
+struct wire_member {
+    uint32_t id;
+    uint32_t port;
+    char ip[INET_ADDRSTRLEN];
 };
 
 void set_delay(int d);
