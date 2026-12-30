@@ -370,6 +370,98 @@ void handle_peer(struct node *n, struct pollfd *pfd, int from) {
         log_event(n, "unexpected message from", from);
     }
 }
+bool in_list(int id, int newcomer) {
+    return node_list[id].used && id != newcomer;
+}
+
+bool send_members(int fd, int newcomer) {
+    uint32_t count = 0;
+    for (int i = 1; i < MAX_ID; i++) {
+        if (in_list(i, newcomer)) {
+            count++;
+        }
+    }
+
+    uint32_t wire_count = htonl(count);
+    if (send_all(fd, &wire_count, sizeof wire_count) != 1) {
+        return false;
+    }
+
+    for (int i = 1; i < MAX_ID; i++) {
+        if (!in_list(i, newcomer)) {
+            continue;
+        }
+        struct wire_member w = {0};
+        w.id = htonl(node_list[i].id);
+        w.port = htonl(atoi(node_list[i].port));
+        snprintf(w.ip, sizeof w.ip, "%s", node_list[i].ip);
+        if (send_all(fd, &w, sizeof w) != 1) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool recv_members(int fd) {
+    uint32_t wire_count;
+    if (recv_all(fd, &wire_count, sizeof wire_count) != 1) {
+        return false;
+    }
+
+    uint32_t count = ntohl(wire_count);
+    if (count >= MAX_ID) {
+        return false;
+    }
+
+    for (uint32_t i = 0; i < count; i++) {
+        struct wire_member w;
+        if (recv_all(fd, &w, sizeof w) != 1) {
+            return false;
+        }
+
+        uint32_t id = ntohl(w.id);
+        uint32_t port = ntohl(w.port);
+        w.ip[sizeof w.ip - 1] = '\0';
+        if (id < 1 || id >= MAX_ID || port < 1 || port > 65535) {
+            return false;
+        }
+
+        struct node_info *m = &node_list[id];
+        m->id = id;
+        snprintf(m->ip, sizeof m->ip, "%s", w.ip);
+        snprintf(m->port, sizeof m->port, "%u", (unsigned)port);
+        m->used = true;
+    }
+    return true;
+}
+
+bool join_one(struct node *n, char *ip, char *port) {
+    int fd = connect_to(ip, port);
+    if (fd == -1)
+        return false;
+
+    struct msg join = {JOIN, n->my_id, ++n->clk, atoi(node_list[n->my_id].port)};
+    struct msg ack;
+    if (send_msg(fd, join) != 1 || recv_msg(fd, &ack) != 1 || ack.type != JOIN_ACK || ack.id < 1 ||
+        ack.id >= MAX_ID || ack.id == n->my_id || n->con_sock[ack.id] != -1 || !recv_members(fd)) {
+        log_event(n, "join failed, my id =", n->my_id);
+        close(fd);
+        return false;
+    }
+
+    n->clk = (n->clk > ack.clk ? n->clk : ack.clk) + 1;
+    n->var = ack.var;
+    n->con_sock[ack.id] = fd;
+    log_event(n, "joined node", ack.id);
+
+    struct sockaddr_in local;
+    socklen_t len = sizeof local;
+    struct node_info *self = &node_list[n->my_id];
+    if (getsockname(fd, (struct sockaddr *)&local, &len) == 0) {
+        inet_ntop(AF_INET, &local.sin_addr, self->ip, sizeof self->ip);
+    }
+    return true;
+}
 int join_system(struct node *n) {
     if (n->in_system) {
         log_event(n, "can't join - already in system, id =", n->my_id);
@@ -378,28 +470,10 @@ int join_system(struct node *n) {
     int joined = 0;
     for (int i = 1; i < MAX_ID; i++) {
         struct node_info *peer = &node_list[i];
-        if (!peer->used || peer->id == n->my_id) {
+        if (!peer->used || i == n->my_id || n->con_sock[i] != -1)
             continue;
-        }
-
-        int fd = connect_to(peer->ip, peer->port);
-        if (fd == -1) {
-            continue;
-        }
-
-        struct msg join = {JOIN, n->my_id, ++n->clk, atoi(node_list[n->my_id].port)};
-        struct msg ack;
-        if (send_msg(fd, join) != 1 || recv_msg(fd, &ack) != 1 || ack.type != JOIN_ACK) {
-            log_event(n, "join failed with node", peer->id);
-            close(fd);
-            continue;
-        }
-
-        n->clk = (n->clk > ack.clk ? n->clk : ack.clk) + 1;
-        n->var = ack.var;
-        n->con_sock[peer->id] = fd;
-        log_event(n, "joined node", peer->id);
-        joined++;
+        if (join_one(n, peer->ip, peer->port))
+            joined++;
     }
     n->in_system = true;
     return joined;
@@ -499,6 +573,9 @@ void handle_join(struct node *n) {
     if (join_status != 1) {
         perror("send JOIN_ACK");
     }
+    if (!send_members(fd, recieved.id)) {
+        log_event(n, "could not send member list to", recieved.id);
+    }
 }
 
 void run_loop(struct node *n) {
@@ -546,14 +623,26 @@ void run_loop(struct node *n) {
 }
 
 int main(int argc, char *argv[]) {
-    node_count = load_config("nodes.conf");
-    if (node_count < 1) {
-        return 1;
-    }
+    bool contact = argc == 7 && strcmp(argv[4], "join") == 0;
     bool join = argc == 3 && strcmp(argv[2], "join") == 0;
-    struct node_info *me = (argc == 2 || join) ? find_config(atoi(argv[1])) : NULL;
+    struct node_info *me = NULL;
+    if (contact) {
+        int id = atoi(argv[1]);
+        if (id >= 1 && id < MAX_ID) {
+            me = &node_list[id];
+            me->id = id;
+            snprintf(me->port, sizeof me->port, "%s", argv[2]);
+            snprintf(me->api_port, sizeof me->api_port, "%s", argv[3]);
+            me->used = true;
+        }
+    } else if (argc == 2 || join) {
+        if (load_config("nodes.conf") < 1)
+            return 1;
+        me = find_config(atoi(argv[1]));
+    }
     if (me == NULL) {
-        fprintf(stderr, "usage: node <id> [join]\n");
+        fprintf(stderr, "usage: node <id> [join]\n"
+                        "       node <id> <port> <api_port> join <ip> <port>\n");
         return 1;
     }
 
@@ -574,7 +663,7 @@ int main(int argc, char *argv[]) {
                         .lis_sock = lis_sock,
                         .api_sock = api_sock,
                         .var = 0,
-                        .in_system = !join};
+                        .in_system = !join && !contact};
 
     char name[32];
     snprintf(name, sizeof name, "node%d.log", me->id);
@@ -584,7 +673,13 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    if (join && join_system(&node) < 1) {
+    if (contact) {
+        if (!join_one(&node, argv[5], argv[6])) {
+            fprintf(stderr, "could not join the contact\n");
+            return 1;
+        }
+        join_system(&node); /* the rest; 0 is fine */
+    } else if (join && join_system(&node) < 1) {
         fprintf(stderr, "nobody to join\n");
         return 1;
     }
