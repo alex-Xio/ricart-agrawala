@@ -5,13 +5,14 @@
 #include <stdbool.h>
 #include "msg.h"
 
-#define MAX_ID 4
+#define MAX_ID 32
 #define REST_PORT_BASE 8000
 
 struct node_info {
     char ip[INET_ADDRSTRLEN];
     uint16_t id;
     char port[6];
+    char api_port[6];
 };
 
 enum state { RELEASED, WANTED, HELD };

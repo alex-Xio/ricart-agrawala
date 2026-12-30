@@ -18,11 +18,36 @@
 #include "rest.h"
 
 #define BACKLOG 10
-#define MAX_ID 4
-#define NELEMS(x) (sizeof(x) / sizeof((x)[0]))
 
-struct node_info test_array[] = {
-    {"127.0.0.1", 1, "5001"}, {"127.0.0.1", 2, "5002"}, {"127.0.0.1", 3, "5003"}};
+struct node_info node_list[MAX_ID];
+int node_count = 0;
+
+int load_config(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (f == NULL) {
+        perror(path);
+        return -1;
+    }
+
+    char line[128];
+    int count = 0;
+    while (fgets(line, sizeof line, f) != NULL) {
+        if (line[0] == '#' || line[0] == '\n') {
+            continue;
+        }
+
+        struct node_info x;
+        if (sscanf(line, "%hu %15s %5s %5s", &x.id, x.ip, x.port, x.api_port) != 4 || x.id < 1 ||
+            x.id >= MAX_ID || count >= MAX_ID) {
+            fprintf(stderr, "bad config line: %s", line);
+            fclose(f);
+            return -1;
+        }
+        node_list[count++] = x;
+    }
+    fclose(f);
+    return count;
+}
 
 void log_event(struct node *n, const char *text, int value) {
     printf("[clk %d] node %d: %s %d\n", n->clk, n->my_id, text, value);
@@ -348,14 +373,16 @@ int join_system(struct node *n) {
         return -1;
     }
     int joined = 0;
-    for (size_t i = 0; i < NELEMS(test_array); i++) {
-        struct node_info *peer = &test_array[i];
-        if (peer->id == n->my_id)
+    for (int i = 0; i < node_count; i++) {
+        struct node_info *peer = &node_list[i];
+        if (peer->id == n->my_id) {
             continue;
+        }
 
         int fd = connect_to(peer->ip, peer->port);
-        if (fd == -1)
+        if (fd == -1) {
             continue;
+        }
 
         struct msg join = {JOIN, n->my_id, ++n->clk, 0};
         struct msg ack;
@@ -422,9 +449,10 @@ bool handle_stdin(struct node *n) {
 }
 
 struct node_info *find_config(int id) {
-    for (size_t i = 0; i < NELEMS(test_array); i++) {
-        if (test_array[i].id == id)
-            return &test_array[i];
+    for (int i = 0; i < node_count; i++) {
+        if (node_list[i].id == id) {
+            return &node_list[i];
+        }
     }
     return NULL;
 }
@@ -506,6 +534,10 @@ void run_loop(struct node *n) {
 }
 
 int main(int argc, char *argv[]) {
+    node_count = load_config("nodes.conf");
+    if (node_count < 1) {
+        return 1;
+    }
     bool join = argc == 3 && strcmp(argv[2], "join") == 0;
     struct node_info *me = (argc == 2 || join) ? find_config(atoi(argv[1])) : NULL;
     if (me == NULL) {
@@ -520,9 +552,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    char rest_port[5];
-    sprintf(rest_port, "%d", me->id + REST_PORT_BASE);
-    int api_sock = listen_on(rest_port);
+    int api_sock = listen_on(me->api_port);
     if (api_sock == -1) {
         return 1;
     }
