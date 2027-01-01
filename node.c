@@ -573,6 +573,15 @@ void handle_join(struct node *n) {
     if (join_status != 1) {
         perror("send JOIN_ACK");
     }
+
+    struct node_info *self = &node_list[n->my_id];
+    if (self->ip[0] == '\0') {
+        struct sockaddr_in local;
+        socklen_t local_len = sizeof local;
+        if (getsockname(fd, (struct sockaddr *)&local, &local_len) == 0)
+            inet_ntop(AF_INET, &local.sin_addr, self->ip, sizeof self->ip);
+    }
+
     if (!send_members(fd, recieved.id)) {
         log_event(n, "could not send member list to", recieved.id);
     }
@@ -623,10 +632,11 @@ void run_loop(struct node *n) {
 }
 
 int main(int argc, char *argv[]) {
+    bool first = argc == 4;
     bool contact = argc == 7 && strcmp(argv[4], "join") == 0;
     bool join = argc == 3 && strcmp(argv[2], "join") == 0;
     struct node_info *me = NULL;
-    if (contact) {
+    if (first || contact) {
         int id = atoi(argv[1]);
         if (id >= 1 && id < MAX_ID) {
             me = &node_list[id];
@@ -642,7 +652,8 @@ int main(int argc, char *argv[]) {
     }
     if (me == NULL) {
         fprintf(stderr, "usage: node <id> [join]\n"
-                        "       node <id> <port> <api_port> join <ip> <port>\n");
+                        "       node <id> <port> <api_port> join <ip> <port>\n"
+                        "       node <id> <port> <api_port>\n");
         return 1;
     }
 
