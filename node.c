@@ -578,8 +578,9 @@ void handle_join(struct node *n) {
     if (self->ip[0] == '\0') {
         struct sockaddr_in local;
         socklen_t local_len = sizeof local;
-        if (getsockname(fd, (struct sockaddr *)&local, &local_len) == 0)
+        if (getsockname(fd, (struct sockaddr *)&local, &local_len) == 0) {
             inet_ntop(AF_INET, &local.sin_addr, self->ip, sizeof self->ip);
+        }
     }
 
     if (!send_members(fd, recieved.id)) {

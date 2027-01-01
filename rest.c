@@ -2,6 +2,34 @@
 #include <string.h>
 #include <unistd.h>
 
+static int add_list(char *out, int size, int used, const char *label, const bool *set) {
+    if (used < size) {
+        used += snprintf(out + used, size - used, "%s:", label);
+    }
+    for (int i = 1; i < MAX_ID; i++) {
+        if (set[i] && used < size) {
+            used += snprintf(out + used, size - used, " %d", i);
+        }
+    }
+    if (used < size)
+        used += snprintf(out + used, size - used, "\n");
+    return used;
+}
+
+static void format_status(struct node *n, char *out, int size) {
+    const char *names[] = {"RELEASED", "WANTED", "HELD"};
+    bool connected[MAX_ID] = {false};
+    for (int i = 1; i < MAX_ID; i++) {
+        connected[i] = n->con_sock[i] != -1;
+    }
+
+    int used = snprintf(out, size, "node=%d clk=%d state=%s var=%d in_system=%d\n", n->my_id,
+                        n->clk, names[n->state], n->var, n->in_system);
+    used = add_list(out, size, used, "connected", connected);
+    used = add_list(out, size, used, "waiting_for", n->waiting_for);
+    add_list(out, size, used, "deferred", n->deferred);
+}
+
 void handle_api(struct node *n, int api_sock) {
     int fd = accept(api_sock, NULL, NULL);
     if (fd == -1)
@@ -38,15 +66,16 @@ void handle_api(struct node *n, int api_sock) {
         on_write(n, value);
     } else if (sscanf(path, "/delay/%d", &value) == 1) {
         set_delay(value);
+    } else if (strcmp(path, "/status") == 0) {
     } else {
         status = "404 Not Found";
     }
 
-    char body[64], resp[256];
-    int body_len = snprintf(body, sizeof body, "state=%d var=%d\n", n->state, n->var);
+    char body[512], resp[1024];
+    format_status(n, body, sizeof body);
     int resp_len = snprintf(resp, sizeof resp,
-                            "HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-                            status, body_len, body);
+                            "HTTP/1.1 %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                            status, strlen(body), body);
     send_all(fd, resp, resp_len);
     close(fd);
 }
