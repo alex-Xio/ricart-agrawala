@@ -54,5 +54,6 @@ bool handle_stdin(struct node *n);
 struct node_info *find_config(int id);
 int setup_mesh(struct node_info *me, int *con_sock);
 void handle_join(struct node *n);
+void set_recv_timeout(int fd, int seconds);
 
 #endif /* ifndef NODE_H */

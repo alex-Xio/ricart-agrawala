@@ -1,4 +1,5 @@
 #include "rest.h"
+#include "node.h"
 #include <string.h>
 #include <unistd.h>
 
@@ -36,6 +37,7 @@ void handle_api(struct node *n, int api_sock) {
         return;
 
     char buf[1024];
+    set_recv_timeout(fd, 2);
     ssize_t len = recv(fd, buf, sizeof buf - 1, 0);
     if (len <= 0) {
         close(fd);

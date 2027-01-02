@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <errno.h>
+#include <sys/time.h>
 #include <string.h>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -10,7 +10,6 @@
 #include <netdb.h>
 #include <arpa/inet.h>
 #include <sys/wait.h>
-#include <signal.h>
 #include <poll.h>
 #include <stdbool.h>
 #include "msg.h"
@@ -435,10 +434,18 @@ bool recv_members(int fd) {
     return true;
 }
 
+void set_recv_timeout(int fd, int seconds) {
+    struct timeval tv = {.tv_sec = seconds, .tv_usec = 0};
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) == -1)
+        perror("setsockopt SO_RCVTIMEO");
+}
+
 bool join_one(struct node *n, char *ip, char *port) {
     int fd = connect_to(ip, port);
-    if (fd == -1)
+    if (fd == -1) {
         return false;
+    }
+    set_recv_timeout(fd, 10);
 
     struct msg join = {JOIN, n->my_id, ++n->clk, atoi(node_list[n->my_id].port)};
     struct msg ack;
@@ -448,6 +455,7 @@ bool join_one(struct node *n, char *ip, char *port) {
         close(fd);
         return false;
     }
+    set_recv_timeout(fd, 0);
 
     n->clk = (n->clk > ack.clk ? n->clk : ack.clk) + 1;
     n->var = ack.var;
@@ -547,6 +555,7 @@ void handle_join(struct node *n) {
     }
 
     struct msg recieved;
+    set_recv_timeout(fd, 2);
     int status = recv_msg(fd, &recieved);
     if (status != 1 || recieved.type != JOIN || recieved.id < 1 || recieved.id >= MAX_ID ||
         recieved.id == n->my_id || n->con_sock[recieved.id] != -1 || recieved.var < 1 ||
@@ -555,6 +564,7 @@ void handle_join(struct node *n) {
         close(fd);
         return;
     }
+    set_recv_timeout(fd, 0);
     n->con_sock[recieved.id] = fd;
     n->clk = (n->clk > recieved.clk ? n->clk : recieved.clk) + 1;
 
